@@ -14,6 +14,9 @@ package-lock.json
 # Local experiments (not part of the repo)
 sample/
 
+# Local proposal documents (not part of the repo)
+proposal/
+
 # IDE
 .vscode/
 .idea/

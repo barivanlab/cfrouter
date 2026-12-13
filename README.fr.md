@@ -118,6 +118,8 @@ streaming dans le dialecte attendu par votre client.
 | **Surveillance santé** | État de santé temps réel des fournisseurs et disponibilité des endpoints |
 | **CORS activé** | Prêt pour les apps IA navigateur — en-têtes custom Anthropic, Gemini et OpenAI autorisés |
 | **Suppression du reasoning** | Champs `reasoning_content` (Qwen3 e.a.) retirés automatiquement pour les clients sensibles |
+| **Égress par pays (3 modes)** | Rotation d’égress par fournisseur : relais placement dans 63 pays, proxies chaînés manuels (HTTP/SOCKS5), ou abonnements importés (BPB/VLESS/…) — rotation toutes les N requêtes avec bascule sur 429 ; le probe affiche la vraie IP d’égress |
+| **Limites de tokens consommateur** | Budget de tokens à vie par clé de passerelle (`/admin/tokens`) — au plafond, la clé reçoit `429 token_limit_exceeded` ; usage/limite avec barre de progression et bloc `limit` dans `GET /v1/usage` |
 | **Déploiement zéro-config** | Un seul fichier, une commande `wrangler deploy` |
 
 ---
@@ -632,6 +634,9 @@ supplémentaire :
 |---|---|---|
 | `ADMIN_PASSWORD` | oui (ou `/setup`) | Mot de passe du dashboard (min. 6 car.) |
 | `SESSION_SECRET` | oui (ou `/setup`) | Clé de signature de session (min. 16 car., hex aléatoire conseillé) |
+| `CF_API_TOKEN` | bootstrap égress uniquement | Token custom **Account → Workers Scripts → Edit** — permet au bouton Bootstrap de déployer les relais avec placement + routes. Jamais affiché dans le panneau |
+| `CF_ACCOUNT_ID` | bootstrap égress uniquement | Votre Account ID Cloudflare (page Workers & Pages) |
+| `EGRESS_RELAY_TOKEN` | relais égress | Secret partagé entre cfrouter et ses Workers relais (même valeur que `RELAY_TOKEN` sur chaque relais) |
 
 Via `wrangler secret put ADMIN_PASSWORD` / `SESSION_SECRET`, ou ignorez les deux et
 visitez `/setup` à la première ouverture — l'assistant les enregistre.
@@ -702,7 +707,9 @@ La passerelle crée ses tables à la première requête — aucune migration man
 | Table | Usage |
 |---|---|
 | `custom_providers` | Fournisseurs : nom, slug, URL, clés, stratégie, modèles en cache |
-| `api_keys` | Tokens passerelle (hash SHA-256 + préfixe, jamais la clé brute) |
+| `api_keys` | Tokens passerelle (hash SHA-256 + préfixe, jamais la clé brute) + `token_limit` à vie |
+| `api_key_totals` | Totaux de tokens à vie par clé passerelle (gate de limite + barre d’usage du panneau) |
+| `egress_usage` | Compteur d’appels d’égress par fournisseur (rotation pays/chaîne/abonnement) |
 | `token_usage` | Compteurs d'appels par clé (moteur de `least-used`) |
 | `usage_summary` | Usage quotidien par token et modèle (analytique) |
 | `api_status` | État de santé des fournisseurs |

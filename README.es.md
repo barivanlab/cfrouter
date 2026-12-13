@@ -118,6 +118,8 @@ streaming en el dialecto que tu cliente espera.
 | **Monitoreo de salud** | Estado de salud en tiempo real de proveedores y disponibilidad de endpoints |
 | **CORS habilitado** | Listo para apps de IA en navegador — cabeceras personalizadas de Anthropic, Gemini y OpenAI permitidas |
 | **Limpieza de reasoning** | Campos `reasoning_content` (Qwen3 e.o.) eliminados automáticamente para clientes sensibles |
+| **Egreso por país (3 modos)** | Rotación de egreso por proveedor: relés placement en 63 países, proxies encadenados manuales (HTTP/SOCKS5), o suscripciones importadas (BPB/VLESS/…) — rota cada N llamadas con failover en 429; el probe muestra la IP de egreso real |
+| **Límites de tokens del consumidor** | Presupuesto de tokens de por vida por clave de la puerta (`/admin/tokens`) — al llegar al tope, la clave recibe `429 token_limit_exceeded`; uso/límite con barra de progreso y bloque `limit` en `GET /v1/usage` |
 | **Despliegue cero-config** | Un solo archivo, un comando `wrangler deploy` |
 
 ---
@@ -630,6 +632,9 @@ Todo lo que hable el protocolo OpenAI funciona igual — sin infraestructura ext
 |---|---|---|
 | `ADMIN_PASSWORD` | sí (o `/setup`) | Contraseña del panel (mín. 6 car.) |
 | `SESSION_SECRET` | sí (o `/setup`) | Clave de firma de sesión (mín. 16 car., hex aleatorio recomendado) |
+| `CF_API_TOKEN` | solo bootstrap de egreso | Token personalizado **Account → Workers Scripts → Edit** — permite que el botón Bootstrap despliegue relés con placement + rutas. Nunca se muestra en el panel |
+| `CF_ACCOUNT_ID` | solo bootstrap de egreso | Tu Account ID de Cloudflare (página Workers & Pages) |
+| `EGRESS_RELAY_TOKEN` | relés de egreso | Secreto compartido entre cfrouter y sus Workers relé (mismo valor que `RELAY_TOKEN` en cada relé) |
 
 Vía `wrangler secret put ADMIN_PASSWORD` / `SESSION_SECRET`, u omite ambos y visita
 `/setup` en la primera apertura — el asistente los guarda.

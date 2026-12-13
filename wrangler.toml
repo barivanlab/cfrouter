@@ -3,6 +3,13 @@ main = "src/index.js"
 compatibility_date = "2024-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Smart Placement: Cloudflare runs the Worker in the colo that minimizes
+# latency to the origin/D1 — for a gateway whose every request fans out to
+# D1 + an upstream API, that is usually the single biggest TTFB win
+# available (D1 reads are colo-bound; running far from the database adds a
+# network hop to every query). Safe to keep for the gateway itself; the
+# per-country egress relays in relay/ carry their own [placement].
+
 # ─── D1 Database ──────────────────────────────────────────────────────────
 # Create your database first:  wrangler d1 create cfrouter-db
 # Then paste the database_id below.
@@ -29,3 +36,199 @@ database_id = "YOUR_DATABASE_ID_HERE"
 # ─── Analytics (optional) ────────────────────────────────────────────────
 # [analytics]
 # enabled = true
+
+# ─── Egress relays (optional) ───────────────────────────────────────────
+# One commented [[services]] block per country in EGRESS_NODES (src/index.js).
+# Uncomment ONLY the relays you have deployed, e.g.:
+#   npx wrangler deploy -c relay/wrangler.de.toml
+#   npx wrangler secret put RELAY_TOKEN -c relay/wrangler.de.toml
+#   wrangler secret put EGRESS_RELAY_TOKEN        # same value, on cfrouter
+# [[services]]
+# binding = "EGRESS_IT"
+# service = "cfrouter-relay-it"
+# [[services]]
+# binding = "EGRESS_FR"
+# service = "cfrouter-relay-fr"
+# [[services]]
+# binding = "EGRESS_GB"
+# service = "cfrouter-relay-gb"
+# [[services]]
+# binding = "EGRESS_US"
+# service = "cfrouter-relay-us"
+# [[services]]
+# binding = "EGRESS_DE"
+# service = "cfrouter-relay-de"
+# [[services]]
+# binding = "EGRESS_NL"
+# service = "cfrouter-relay-nl"
+# [[services]]
+# binding = "EGRESS_IE"
+# service = "cfrouter-relay-ie"
+# [[services]]
+# binding = "EGRESS_ES"
+# service = "cfrouter-relay-es"
+# [[services]]
+# binding = "EGRESS_PL"
+# service = "cfrouter-relay-pl"
+# [[services]]
+# binding = "EGRESS_SE"
+# service = "cfrouter-relay-se"
+# [[services]]
+# binding = "EGRESS_CH"
+# service = "cfrouter-relay-ch"
+# [[services]]
+# binding = "EGRESS_BE"
+# service = "cfrouter-relay-be"
+# [[services]]
+# binding = "EGRESS_AT"
+# service = "cfrouter-relay-at"
+# [[services]]
+# binding = "EGRESS_CZ"
+# service = "cfrouter-relay-cz"
+# [[services]]
+# binding = "EGRESS_HU"
+# service = "cfrouter-relay-hu"
+# [[services]]
+# binding = "EGRESS_PT"
+# service = "cfrouter-relay-pt"
+# [[services]]
+# binding = "EGRESS_GR"
+# service = "cfrouter-relay-gr"
+# [[services]]
+# binding = "EGRESS_RO"
+# service = "cfrouter-relay-ro"
+# [[services]]
+# binding = "EGRESS_BG"
+# service = "cfrouter-relay-bg"
+# [[services]]
+# binding = "EGRESS_HR"
+# service = "cfrouter-relay-hr"
+# [[services]]
+# binding = "EGRESS_SI"
+# service = "cfrouter-relay-si"
+# [[services]]
+# binding = "EGRESS_SK"
+# service = "cfrouter-relay-sk"
+# [[services]]
+# binding = "EGRESS_RS"
+# service = "cfrouter-relay-rs"
+# [[services]]
+# binding = "EGRESS_UA"
+# service = "cfrouter-relay-ua"
+# [[services]]
+# binding = "EGRESS_EE"
+# service = "cfrouter-relay-ee"
+# [[services]]
+# binding = "EGRESS_LV"
+# service = "cfrouter-relay-lv"
+# [[services]]
+# binding = "EGRESS_LT"
+# service = "cfrouter-relay-lt"
+# [[services]]
+# binding = "EGRESS_FI"
+# service = "cfrouter-relay-fi"
+# [[services]]
+# binding = "EGRESS_DK"
+# service = "cfrouter-relay-dk"
+# [[services]]
+# binding = "EGRESS_NO"
+# service = "cfrouter-relay-no"
+# [[services]]
+# binding = "EGRESS_IS"
+# service = "cfrouter-relay-is"
+# [[services]]
+# binding = "EGRESS_TR"
+# service = "cfrouter-relay-tr"
+# [[services]]
+# binding = "EGRESS_IL"
+# service = "cfrouter-relay-il"
+# [[services]]
+# binding = "EGRESS_AE"
+# service = "cfrouter-relay-ae"
+# [[services]]
+# binding = "EGRESS_QA"
+# service = "cfrouter-relay-qa"
+# [[services]]
+# binding = "EGRESS_SA"
+# service = "cfrouter-relay-sa"
+# [[services]]
+# binding = "EGRESS_EG"
+# service = "cfrouter-relay-eg"
+# [[services]]
+# binding = "EGRESS_NG"
+# service = "cfrouter-relay-ng"
+# [[services]]
+# binding = "EGRESS_KE"
+# service = "cfrouter-relay-ke"
+# [[services]]
+# binding = "EGRESS_ZA"
+# service = "cfrouter-relay-za"
+# [[services]]
+# binding = "EGRESS_MA"
+# service = "cfrouter-relay-ma"
+# [[services]]
+# binding = "EGRESS_IN"
+# service = "cfrouter-relay-in"
+# [[services]]
+# binding = "EGRESS_JP"
+# service = "cfrouter-relay-jp"
+# [[services]]
+# binding = "EGRESS_SG"
+# service = "cfrouter-relay-sg"
+# [[services]]
+# binding = "EGRESS_AU"
+# service = "cfrouter-relay-au"
+# [[services]]
+# binding = "EGRESS_KR"
+# service = "cfrouter-relay-kr"
+# [[services]]
+# binding = "EGRESS_CN"
+# service = "cfrouter-relay-cn"
+# [[services]]
+# binding = "EGRESS_TW"
+# service = "cfrouter-relay-tw"
+# [[services]]
+# binding = "EGRESS_HK"
+# service = "cfrouter-relay-hk"
+# [[services]]
+# binding = "EGRESS_MY"
+# service = "cfrouter-relay-my"
+# [[services]]
+# binding = "EGRESS_ID"
+# service = "cfrouter-relay-id"
+# [[services]]
+# binding = "EGRESS_TH"
+# service = "cfrouter-relay-th"
+# [[services]]
+# binding = "EGRESS_VN"
+# service = "cfrouter-relay-vn"
+# [[services]]
+# binding = "EGRESS_PH"
+# service = "cfrouter-relay-ph"
+# [[services]]
+# binding = "EGRESS_NZ"
+# service = "cfrouter-relay-nz"
+# [[services]]
+# binding = "EGRESS_CA"
+# service = "cfrouter-relay-ca"
+# [[services]]
+# binding = "EGRESS_MX"
+# service = "cfrouter-relay-mx"
+# [[services]]
+# binding = "EGRESS_BR"
+# service = "cfrouter-relay-br"
+# [[services]]
+# binding = "EGRESS_AR"
+# service = "cfrouter-relay-ar"
+# [[services]]
+# binding = "EGRESS_CL"
+# service = "cfrouter-relay-cl"
+# [[services]]
+# binding = "EGRESS_CO"
+# service = "cfrouter-relay-co"
+# [[services]]
+# binding = "EGRESS_PE"
+# service = "cfrouter-relay-pe"
+# [[services]]
+# binding = "EGRESS_UY"
+# service = "cfrouter-relay-uy"

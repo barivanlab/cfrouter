@@ -148,6 +148,8 @@ dialect your client expects.
 | **Health Monitoring** | Real-time provider health status and endpoint availability |
 | **CORS Enabled** | Ready for browser-based AI apps — Anthropic, Gemini, and OpenAI custom headers allowed |
 | **Reasoning stripping** | `reasoning_content` fields (Qwen3 et al.) removed automatically for clients that choke on them |
+| **Egress by Country (3 modes)** | Per-provider egress rotation: placement relays in 63 countries, manual chain proxies (HTTP/SOCKS5), or imported subscriptions (BPB/VLESS/…) — rotate every N calls with 429 failover; probe shows the real egress IP |
+| **Consumer Token Limits** | Lifetime token budget per gateway key (`/admin/tokens`) — at the cap the key gets `429 token_limit_exceeded`; usage/limit with progress bar in the panel and a `limit` block in `GET /v1/usage` |
 | **Zero-Config Deploy** | Single file, one `wrangler deploy` command |
 
 ---
@@ -665,6 +667,9 @@ Anything that speaks the OpenAI protocol works the same way — no extra infrast
 |---|---|---|
 | `ADMIN_PASSWORD` | yes (or `/setup`) | Password for the admin dashboard (min. 6 chars) |
 | `SESSION_SECRET` | yes (or `/setup`) | Session signing key (min. 16 chars, random hex recommended) |
+| `CF_API_TOKEN` | egress bootstrap only | Custom token with **Account → Workers Scripts → Edit** — lets the dashboard Bootstrap button deploy relays with placement + routes. Never shown in the panel |
+| `CF_ACCOUNT_ID` | egress bootstrap only | Your Cloudflare Account ID (Workers & Pages overview) |
+| `EGRESS_RELAY_TOKEN` | egress relays | Shared secret between cfrouter and its relay Workers (same value as each relay's `RELAY_TOKEN`) |
 
 Set with `wrangler secret put ADMIN_PASSWORD` and `wrangler secret put SESSION_SECRET`,
 or skip both and visit `/setup` on first run — the wizard stores them for you.
@@ -696,6 +701,44 @@ Each provider picks one strategy for rotating its API keys:
 
 Change it in the provider's detail page; it applies to OpenAI, Anthropic, and
 Gemini requests alike.
+
+
+### Egress rotation & subscriptions (per provider)
+
+Each provider page has an **Egress Country** card with two tabs. Both rotate
+with the same rule — every N calls (default 100, D1-counted) move to the next
+entry, and a `429/5xx` fails over to the next entry within the same request:
+
+| Tab | Mode | What it does |
+|---|---|---|
+| 🗺️ **Cloudflare countries** | `placement` (default) | Tiny relay Workers in 63 countries (placement hints). Tick countries per provider; 🧪 Test relays proves placement, 🌐 Probe egress IP reports the IP upstreams actually see. Dashboard-only setup: **🚀 Bootstrap placement** + **🔌 Enable routes only** (needs `CF_API_TOKEN` + `CF_ACCOUNT_ID` secrets). |
+| 🔗 **Subscription** | `subscription` | Paste/import a BPB (or any `vless:// trojan:// vmess:// ss://`) subscription URL or body → configs are extracted and listed with protocol/network/security and a usable pill. Tick the ones to rotate through; 🌐 per-config probe shows its real egress IP. Selection + interval persist per provider. |
+
+A third manual mode, **⛓️ Chain proxy**, tunnels through your own
+HTTP-CONNECT/SOCKS5 endpoints (`socks5://…`, `http://…`, or bare
+`host:port`) via `cloudflare:sockets` — the egress IP is then the chain
+proxy's, with no placement involved. Usable for tunnelling: vless+ws(+tls)
+(the BPB norm) and vless/trojan+tcp+tls; VMess/Shadowsocks are listed but
+marked not-usable until their handshakes are implemented. Full relay docs:
+[`relay/README.md`](relay/README.md).
+
+> Egress is off by default and per-provider. When off (or no relay/chain/
+> config is reachable) requests go direct exactly as before — the toggle
+> carries `x-egress-attempts` / `x-egress-warning` headers so you can always
+> see which entry served a call and why a call went direct.
+
+### Consumer token limits (per gateway key)
+
+Gateway keys (`/admin/tokens`) can carry a **lifetime token budget** —
+set it at creation or later via 🎚️ (existing usage is kept; 0/empty =
+unlimited). Consumption is totalled in `api_key_totals` from the same
+provider-reported usage as Analytics. The request that crosses the cap
+still completes; every following request on `/v1/*`, `/v1/messages` and
+`/v1beta/*` gets `429 token_limit_exceeded` (with used/limit in the message)
+and never reaches a provider. The Tokens page shows `used / limit` with a
+progress bar (amber ≥70%, rose ≥90%, `Limit reached` at the cap), and
+`GET /v1/usage` includes `limit: {token_limit, used_tokens,
+remaining_tokens, exhausted}` so callers can self-check before they hit it.
 
 ### Companion credentials (per key)
 
@@ -791,7 +834,9 @@ The gateway creates its own tables on first request — no migrations to run:
 | Table | Purpose |
 |---|---|
 | `custom_providers` | Providers: name, slug, base URL, keys (+ companion credentials), auth style, strategy, cached models |
-| `api_keys` | Gateway tokens (SHA-256 hash + prefix stored, never the raw key) |
+| `api_keys` | Gateway tokens (SHA-256 hash + prefix stored, never the raw key) + lifetime `token_limit` |
+| `api_key_totals` | Lifetime token totals per gateway key (drives the token-limit gate + panel usage bar) |
+| `egress_usage` | Per-provider egress call counter (drives rotation for countries, chains and subscription configs) |
 | `token_usage` | Per-provider, per-key call counts (drives `least-used`) |
 | `usage_summary` | Daily per-token, per-model usage for analytics |
 | `api_status` | Provider health state |
@@ -825,6 +870,9 @@ dialect translation all live in one deployable unit:
 cfrouter/
 ├── src/
 │   └── index.js          # The entire gateway (routes, UI, translation)
+├── relay/
+│   ├── src/relay.js      # Egress relay Worker (chain/subscription tunnelling)
+│   └── wrangler.<cc>.toml # One placement config per country (63)
 ├── wrangler.toml          # Worker + D1 binding config
 ├── package.json
 ├── .github/

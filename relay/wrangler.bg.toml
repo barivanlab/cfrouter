@@ -1,0 +1,14 @@
+# cfrouter-relay-bg — egress relay for Bulgaria (Sofia/SOF)
+# placement: gcp:europe-west3  ·  confidence: region
+# confidence "region": multi-country cloud region hint — the relay may run in a NEIGHBOUR country. VERIFY before trusting the label.
+# Deploy:  npx wrangler deploy -c relay/wrangler.bg.toml
+# Secret:  npx wrangler secret put RELAY_TOKEN -c relay/wrangler.bg.toml
+name = "cfrouter-relay-bg"
+main = "src/relay.js"
+compatibility_date = "2024-12-01"
+
+# Execution is pinned near this cloud region; Cloudflare maps it to its
+# lowest-latency datacenter. The egress colo is a CLAIM, not a guarantee —
+# verify with the admin "Test relays" button (or this Worker's /health).
+[placement]
+region = "gcp:europe-west3"
