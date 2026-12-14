@@ -1806,11 +1806,13 @@ async function proxyRequest(request, url, path, env, ctx, corsHeaders) {
   // call — folded with the usage total on the non-stream JSON path, alone
   // everywhere else (stream, empty body, parse failure, passthrough status).
   let tokenUsageRecorded = false;
+  let usageRecorded = false;
   if (isApiPath) {
     if (!isStream) {
-      // Clone ONCE: background reads clone, client gets original body.
-      // trackUsage queues into the coalescing writer (no immediate D1 hit).
-      ctx.waitUntil(trackUsage(response.clone(), apiKeyData.id.toString(), path, modelName, env, apiKeyData.id));
+      // Non-stream usage is recorded from the parsed respJson below (the
+      // same object the client receives) — no clone, no second read that
+      // can be lost. Streams record once via captureStreamUsage.
+      usageRecorded = false; // set true where respJson is counted
     }
     // Streams are recorded exactly once, by captureStreamUsage below (which
     // taps the transformed body for real usage). Recording a placeholder
@@ -1849,6 +1851,15 @@ async function proxyRequest(request, url, path, env, ctx, corsHeaders) {
           }
 
           const respJson = JSON.parse(respText);
+          // Count this call exactly once, from the object being returned.
+          if (isApiPath) {
+            const counted = respJson.usage
+              ? normalizeUsage(respJson.usage)
+              : { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, cached_tokens: 0, known: false };
+            trackUsageNormalized(env, apiKeyData.id.toString(), path, modelName, apiKeyData.id,
+              counted.known ? counted : { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, cached_tokens: 0, known: false });
+            usageRecorded = true;
+          }
           // Echo the public name the caller used, never the upstream real
           // id — and never the bare `slug/model` either (that leaks the provider).
           if (respJson.model) respJson.model = modelName;
@@ -1891,6 +1902,12 @@ async function proxyRequest(request, url, path, env, ctx, corsHeaders) {
         if (usedProviderId != null && usedTokenIndex != null && !tokenUsageRecorded) {
           ctx.waitUntil(trackTokenUsage(usedProviderId, usedTokenIndex, env));
           tokenUsageRecorded = true;
+        }
+        // Empty/unparseable body still counts as one call (1-token placeholder).
+        if (isApiPath && !isStream && !usageRecorded) {
+          trackUsageNormalized(env, apiKeyData.id.toString(), path, modelName, apiKeyData.id,
+            { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, cached_tokens: 0, known: false });
+          usageRecorded = true;
         }
       } else {
         // Streaming: TransformStream strips reasoning_content from each SSE chunk
@@ -3268,19 +3285,66 @@ function addUsageToBucket(bucket, usage) {
   bucket.cached_tokens = (bucket.cached_tokens || 0) + usage.cached_tokens;
 }
 
+// Atomic direct write (default): one upsert per call, folded inside
+// SQLite with json_set — no read-modify-write race and nothing held in
+// isolate memory, so an isolate dying mid-request cannot lose a count.
+// The bucket starts as the single-call object on INSERT; on conflict each
+// numeric field is incremented in place. Returns a promise that readers
+// can await via awaitPendingUsageWrites() before aggregating.
+let _pendingUsageWrites = new Set();
+function trackPendingUsageWrite(p) {
+  const q = Promise.resolve(p).catch(() => {});
+  _pendingUsageWrites.add(q);
+  q.finally(() => _pendingUsageWrites.delete(q));
+  return q;
+}
+async function awaitPendingUsageWrites() {
+  while (_pendingUsageWrites.size) {
+    await Promise.all([..._pendingUsageWrites]);
+  }
+}
+
+function jsonPathForKey(key) {
+  return '$."' + String(key).replace(/"/g, "") + '"';
+}
+
 async function recordUsageSummary(env, token, endpoint, model, apiKeyId, usage) {
-  const date = new Date().toISOString().split('T')[0];
-  const existingRow = await env.DB.prepare("SELECT endpoints_data FROM usage_summary WHERE token = ? AND date = ?").bind(token, date).first();
-  let data = existingRow?.endpoints_data ? JSON.parse(existingRow.endpoints_data) : {};
-
+  const date = new Date().toISOString().slice(0, 10);
   const key = `${endpoint}:${model}`;
-  if (!data[key]) data[key] = newUsageBucket();
-  addUsageToBucket(data[key], usage);
-
-  await env.DB.prepare(`
+  const bucket = newUsageBucket();
+  addUsageToBucket(bucket, usage);
+  const path = jsonPathForKey(key);
+  const initial = JSON.stringify({ [key]: bucket });
+  const inc = (field) => `CAST(COALESCE(CAST(json_extract(usage_summary.endpoints_data, ? || '.${field}') AS INTEGER), 0) + ? AS INTEGER)`;
+  const stmt = env.DB.prepare(`
     INSERT INTO usage_summary (token, date, endpoints_data, api_key_id) VALUES (?, ?, ?, ?)
-    ON CONFLICT(token, date) DO UPDATE SET endpoints_data = excluded.endpoints_data, api_key_id = excluded.api_key_id
-  `).bind(token, date, JSON.stringify(data), apiKeyId).run();
+    ON CONFLICT(token, date) DO UPDATE SET
+      endpoints_data = json_set(
+        COALESCE(usage_summary.endpoints_data, '{}'),
+        ? || '.calls', ${inc("calls")},
+        ? || '.cached_calls', ${inc("cached_calls")},
+        ? || '.prompt_tokens', ${inc("prompt_tokens")},
+        ? || '.completion_tokens', ${inc("completion_tokens")},
+        ? || '.total_tokens', ${inc("total_tokens")},
+        ? || '.cached_tokens', ${inc("cached_tokens")}
+      ),
+      api_key_id = excluded.api_key_id
+  `);
+  // Bind order: token, date, initial, apiKeyId, then per field:
+  // (path for json_set target, path for extract, delta)
+  const binds = [token, date, initial, apiKeyId];
+  const deltas = {
+    calls: bucket.calls,
+    cached_calls: bucket.cached_calls || 0,
+    prompt_tokens: bucket.prompt_tokens || 0,
+    completion_tokens: bucket.completion_tokens || 0,
+    total_tokens: bucket.total_tokens || 0,
+    cached_tokens: bucket.cached_tokens || 0,
+  };
+  for (const field of ["calls", "cached_calls", "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"]) {
+    binds.push(path, path, deltas[field]);
+  }
+  await stmt.bind(...binds).run();
 }
 
 // ─── Usage-summary writer queue ──────────────────────────────────────────
@@ -3328,40 +3392,77 @@ function queueUsageSummary(env, token, endpoint, model, apiKeyId, usage) {
   }
 }
 
-async function flushUsageSummaries(env) {
-  if (_usageFlushing || !_usageQueue.size) return;
-  _usageFlushing = true;
-  try {
-    const entries = [..._usageQueue.values()];
-    _usageQueue.clear();
-    // Group by (token,date): one SELECT per row, fold all queued buckets,
-    // one INSERT per row. Rows are independent, so they flush in parallel.
-    await Promise.all(entries.map(async (entry) => {
-      try {
-        const existingRow = await env.DB.prepare(
-          "SELECT endpoints_data FROM usage_summary WHERE token = ? AND date = ?"
-        ).bind(entry.token, entry.date).first();
-        let data = {};
-        try { data = existingRow?.endpoints_data ? JSON.parse(existingRow.endpoints_data) : {}; } catch { data = {}; }
-        for (const [key, acc] of entry.buckets) {
-          if (!data[key]) data[key] = newUsageBucket();
-          const b = data[key];
-          b.calls = (b.calls || 0) + acc.calls;
-          b.cached_calls = (b.cached_calls || 0) + (acc.cached_calls || 0);
-          b.prompt_tokens = (b.prompt_tokens || 0) + acc.prompt_tokens;
-          b.completion_tokens = (b.completion_tokens || 0) + acc.completion_tokens;
-          b.total_tokens = (b.total_tokens || 0) + acc.total_tokens;
-          b.cached_tokens = (b.cached_tokens || 0) + acc.cached_tokens;
+// Flush the queue to D1. Semantics that keep Analytics exact:
+//  - Only entries present at flush start are taken; calls arriving DURING
+//    the flush stay queued for the next round (they are never swept away).
+//  - A failed row write is re-queued instead of dropped.
+//  - Concurrent callers (Analytics page / /v1/usage) await this same flush
+//    rather than reading a half-written snapshot.
+let _usageFlushPromise = null;
+
+function flushUsageSummaries(env) {
+  if (_usageFlushPromise) return _usageFlushPromise;
+  if (!_usageQueue.size) return Promise.resolve();
+  _usageFlushPromise = (async () => {
+    try {
+      const entries = [..._usageQueue.values()];
+      for (const entry of entries) _usageQueue.delete(entry.token + "\u0000" + entry.date + "\u0000" + (entry.apiKeyId ?? ""));
+      const failed = [];
+      await Promise.all(entries.map(async (entry) => {
+        try {
+          const existingRow = await env.DB.prepare(
+            "SELECT endpoints_data FROM usage_summary WHERE token = ? AND date = ?"
+          ).bind(entry.token, entry.date).first();
+          let data = {};
+          try { data = existingRow?.endpoints_data ? JSON.parse(existingRow.endpoints_data) : {}; } catch { data = {}; }
+          for (const [key, acc] of entry.buckets) {
+            if (!data[key]) data[key] = newUsageBucket();
+            const b = data[key];
+            b.calls = (b.calls || 0) + acc.calls;
+            b.cached_calls = (b.cached_calls || 0) + (acc.cached_calls || 0);
+            b.prompt_tokens = (b.prompt_tokens || 0) + acc.prompt_tokens;
+            b.completion_tokens = (b.completion_tokens || 0) + acc.completion_tokens;
+            b.total_tokens = (b.total_tokens || 0) + acc.total_tokens;
+            b.cached_tokens = (b.cached_tokens || 0) + acc.cached_tokens;
+          }
+          await env.DB.prepare(`
+            INSERT INTO usage_summary (token, date, endpoints_data, api_key_id) VALUES (?, ?, ?, ?)
+            ON CONFLICT(token, date) DO UPDATE SET endpoints_data = excluded.endpoints_data, api_key_id = excluded.api_key_id
+          `).bind(entry.token, entry.date, JSON.stringify(data), entry.apiKeyId).run();
+        } catch (e) {
+          console.error("Usage summary flush error:", e);
+          failed.push(entry);
         }
-        await env.DB.prepare(`
-          INSERT INTO usage_summary (token, date, endpoints_data, api_key_id) VALUES (?, ?, ?, ?)
-          ON CONFLICT(token, date) DO UPDATE SET endpoints_data = excluded.endpoints_data, api_key_id = excluded.api_key_id
-        `).bind(entry.token, entry.date, JSON.stringify(data), entry.apiKeyId).run();
-      } catch (e) { console.error("Usage summary flush error:", e); }
-    }));
-  } finally {
-    _usageFlushing = false;
-  }
+      }));
+      // Re-queue failures (merged back) so a transient D1 error never
+      // silently eats counted calls.
+      for (const entry of failed) {
+        const qk = entry.token + "\u0000" + entry.date + "\u0000" + (entry.apiKeyId ?? "");
+        const existing = _usageQueue.get(qk);
+        if (!existing) { _usageQueue.set(qk, entry); continue; }
+        for (const [key, acc] of entry.buckets) {
+          let target = existing.buckets.get(key);
+          if (!target) { target = newUsageBucket(); existing.buckets.set(key, target); }
+          target.calls = (target.calls || 0) + acc.calls;
+          target.cached_calls = (target.cached_calls || 0) + (acc.cached_calls || 0);
+          target.prompt_tokens = (target.prompt_tokens || 0) + acc.prompt_tokens;
+          target.completion_tokens = (target.completion_tokens || 0) + acc.completion_tokens;
+          target.total_tokens = (target.total_tokens || 0) + acc.total_tokens;
+          target.cached_tokens = (target.cached_tokens || 0) + acc.cached_tokens;
+        }
+      }
+      if (_usageQueue.size && !_usageFlushTimer) {
+        _usageFlushTimer = setTimeout(() => {
+          _usageFlushTimer = null;
+          flushUsageSummaries(env).catch(() => {});
+        }, USAGE_FLUSH_MS);
+        if (typeof _usageFlushTimer?.unref === "function") _usageFlushTimer.unref();
+      }
+    } finally {
+      _usageFlushPromise = null;
+    }
+  })();
+  return _usageFlushPromise;
 }
 
 // Fold one usage object into the queue. Callers pass env explicitly so the
@@ -3437,10 +3538,40 @@ async function consumerTokenLimitResponse(env, apiKeyData, format, corsHeaders) 
   }), { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "60", ...corsHeaders } });
 }
 
+// USAGE_WRITE_MODE: "direct" (default) writes one atomic upsert per call —
+// exact even if the isolate dies right after. "queue" restores the batched
+// in-isolate coalescing (fewer D1 round-trips, small loss window on isolate
+// death). Set via env USAGE_WRITE_MODE or app_settings `usage_write_mode`.
+let _usageDirectCache = null;
+async function usageWriteIsDirect(env) {
+  if (_usageDirectCache) return _usageDirectCache.direct;
+  let mode = "direct";
+  try {
+    const v = await getSetting(env, "usage_write_mode", "USAGE_WRITE_MODE");
+    if (typeof v === "string" && v.trim()) mode = v.trim().toLowerCase();
+  } catch (e) { /* default direct */ }
+  _usageDirectCache = { direct: mode !== "queue" };
+  return _usageDirectCache.direct;
+}
+
 function trackUsageNormalized(env, token, endpoint, model, apiKeyId, usage) {
-  queueUsageSummary(env, token, endpoint, model, apiKeyId, usage);
-  // Lifetime totals for the consumer-key cap (fire-and-forget; correctness
-  // is eventual within the same coalescing window as usage_summary).
+  // Direct (default): atomic per-call upsert, tracked so readers can await
+  // in-flight writes. Errors are logged once and never block the response.
+  const writeDirect = () => trackPendingUsageWrite(
+    recordUsageSummary(env, token, endpoint, model, apiKeyId, usage)
+      .catch((e) => console.error("Usage summary write error:", e))
+  );
+  // The mode is cached after first resolution; until then default direct.
+  if (_usageDirectCache && !_usageDirectCache.direct) {
+    queueUsageSummary(env, token, endpoint, model, apiKeyId, usage);
+  } else {
+    writeDirect();
+    // Resolve mode lazily in background for subsequent calls.
+    if (!_usageDirectCache) {
+      usageWriteIsDirect(env).catch(() => {});
+    }
+  }
+  // Lifetime totals for the consumer-key cap (same atomicity class).
   bumpApiKeyTotals(env, apiKeyId, usage).catch(() => {});
 }
 
@@ -3845,6 +3976,7 @@ async function handleUsageReport(request, url, env, ctx, corsHeaders) {
   // The report reads usage_summary rows this isolate may still hold in its
   // coalescing queue — flush first so the caller's own recent calls appear.
   await flushUsageSummaries(env);
+  await awaitPendingUsageWrites();
 
   const params = url.searchParams;
 
@@ -8031,6 +8163,7 @@ async function renderAdminAnalytics(env, url) {
   // JSON object like {"/v1/chat:gpt-4o": {calls, tokens}}, so json_each()
   // iterates the keys.
   await flushUsageSummaries(env);
+  await awaitPendingUsageWrites();
   // Price rows first (its own query, so a pre-migration DB without the
   // price columns degrades to "unpriced" instead of failing the batch).
   let priceRows = [];
